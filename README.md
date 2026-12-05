@@ -1,12 +1,15 @@
 # azure-foundry-lab
 
-## Python (3.13 via pyenv, `.venv`)
+## Python (3.13 via pyenv, Poetry, `.venv`)
+
+Poetry is configured (`poetry.toml`) to create the virtualenv in `.venv` inside the project.
 
 ```sh
 pyenv install 3.13   # if not installed; version pinned in .python-version
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+pyenv local 3.13
+poetry env use $(pyenv which python)
+poetry install
+poetry run python --version   # or: source .venv/bin/activate
 ```
 
 ## Terraform (>= 1.15, azurerm provider)
