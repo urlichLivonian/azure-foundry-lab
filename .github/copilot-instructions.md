@@ -92,7 +92,7 @@ The target architecture is Microsoft Foundry Standard Setup using customer-manag
 - Prefer a Default Project to avoid unnecessary feature limitations.
 - Keep Foundry Account and Project identities logically separate.
 - Verify the supported identity type for each integration.
-- Verify current requirements for Azure Storage, Cosmos DB, Azure AI Search, and Key Vault.
+- Verify current requirements for Azure Storage, Cosmos DB Serverless, Azure AI Search, and Key Vault.
 - Verify regional availability, supported SKUs, and API compatibility.
 - Do not confuse ordinary resource Connections with Agent Service infrastructure configuration.
 - Do not introduce Foundry Classic or hub-based architecture unless explicitly requested.
