@@ -172,6 +172,7 @@ Remember that GitHub Environment protection does not make workflow logs private.
 
 Explicit user authorization is required before:
 
+- Creating a Git commit. First present the exact staged diff and wait for explicit human approval.
 - Creating, modifying, or deleting real Azure resources.
 - Running Terraform Apply or Destroy.
 - Modifying Terraform State.

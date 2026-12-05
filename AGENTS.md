@@ -126,6 +126,7 @@ Avoid unrelated changes and unnecessary refactoring.
 
 Do not execute the following without explicit authorization:
 
+- Creating a Git commit. First present the exact staged diff and wait for explicit human approval.
 - `terraform apply`
 - `terraform destroy`
 - `terraform import`
