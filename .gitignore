@@ -4,6 +4,8 @@
 # .tfstate files
 *.tfstate
 *.tfstate.*
+tfplan
+*.tfplan
 
 # Crash log files
 crash.log
@@ -47,3 +49,15 @@ terraform.rc
 .venv/
 __pycache__/
 *.py[cod]
+
+# Ignore environment variable files
+.env
+!.env.example
+
+# macOS system files
+.DS_Store
+.AppleDouble
+._*
+.Spotlight-V100
+.Trashes
+.VolumeIcon.icns
