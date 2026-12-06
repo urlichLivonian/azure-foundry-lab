@@ -267,14 +267,3 @@ resource "azapi_resource" "project_capability_host" {
 
   depends_on = [azapi_resource.account_capability_host]
 }
-
-## Grant project Cosmos DB data-plane access (after caphost creates enterprise_memory db)
-resource "azurerm_cosmosdb_sql_role_assignment" "cosmos_contributor" {
-  resource_group_name = azurerm_resource_group.ai_lab.name
-  account_name        = azurerm_cosmosdb_account.cosmos.name
-  role_definition_id  = "${azurerm_cosmosdb_account.cosmos.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
-  principal_id        = azurerm_cognitive_account_project.ai_foundry_project.identity[0].principal_id
-  scope               = "${azurerm_cosmosdb_account.cosmos.id}/dbs/enterprise_memory"
-
-  depends_on = [azapi_resource.project_capability_host]
-}
