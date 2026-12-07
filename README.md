@@ -88,6 +88,8 @@ Every identity must receive only the permissions required to perform its intende
 
 Use Microsoft Foundry Standard Setup with customer-managed Azure resources wherever supported.
 
+![Microsoft Foundry Standard Setup overview](docs/images/foundry_standard_connections.svg)
+
 The target architecture includes:
 
 - Microsoft Foundry Account and Default Project.
