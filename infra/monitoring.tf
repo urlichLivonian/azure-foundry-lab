@@ -1,10 +1,11 @@
 ## Create workspace-based Application Insights for project tracing
 resource "azurerm_log_analytics_workspace" "log_analytics" {
-  name                = module.naming.log_analytics_workspace.name
-  location            = azurerm_resource_group.ai_lab.location
-  resource_group_name = azurerm_resource_group.ai_lab.name
-  sku                 = "PerGB2018"
-  retention_in_days   = 30
+  name                         = module.naming.log_analytics_workspace.name
+  location                     = azurerm_resource_group.ai_lab.location
+  resource_group_name          = azurerm_resource_group.ai_lab.name
+  sku                          = "PerGB2018"
+  retention_in_days            = 30
+  local_authentication_enabled = false
 
   tags = local.common_tags
 }

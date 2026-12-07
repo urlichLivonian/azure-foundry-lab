@@ -7,10 +7,18 @@ resource "azurerm_role_assignment" "key_vault_secret_officer" {
 }
 
 ### Permissions for AI Project ###
-# Grant project access to Storage
-resource "azurerm_role_assignment" "storage_blob_data_contributor" {
+
+resource "azurerm_role_assignment" "storage_account_contributor" {
   scope                = azurerm_storage_account.storage.id
-  role_definition_name = "Storage Blob Data Contributor"
+  role_definition_name = "Storage Account Contributor"
+  principal_id         = azurerm_cognitive_account_project.ai_foundry_project.identity[0].principal_id
+}
+
+
+# Grant project access to Storage Data
+resource "azurerm_role_assignment" "storage_blob_data_owner" {
+  scope                = azurerm_storage_account.storage.id
+  role_definition_name = "Storage Blob Data Owner"
   principal_id         = azurerm_cognitive_account_project.ai_foundry_project.identity[0].principal_id
 }
 
@@ -70,7 +78,7 @@ resource "azurerm_cosmosdb_sql_role_assignment" "cosmos_contributor" {
 resource "time_sleep" "wait_for_rbac" {
   depends_on = [
     azurerm_role_assignment.key_vault_secret_officer,
-    azurerm_role_assignment.storage_blob_data_contributor,
+    azurerm_role_assignment.storage_blob_data_owner,
     azurerm_role_assignment.search_index_data_contributor,
     azurerm_role_assignment.search_service_contributor,
     azurerm_role_assignment.cosmos_db_operator,

@@ -80,6 +80,7 @@ resource "azurerm_cosmosdb_account" "cosmos" {
   }
 
   public_network_access_enabled = true
+  local_authentication_enabled  = false
 
   tags = local.common_tags
 }
