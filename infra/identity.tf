@@ -78,6 +78,7 @@ resource "azurerm_cosmosdb_sql_role_assignment" "cosmos_contributor" {
 resource "time_sleep" "wait_for_rbac" {
   depends_on = [
     azurerm_role_assignment.key_vault_secret_officer,
+    azurerm_role_assignment.storage_account_contributor,
     azurerm_role_assignment.storage_blob_data_owner,
     azurerm_role_assignment.search_index_data_contributor,
     azurerm_role_assignment.search_service_contributor,

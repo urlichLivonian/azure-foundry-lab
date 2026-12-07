@@ -161,6 +161,8 @@ resource "azurerm_cognitive_account_project" "ai_foundry_project" {
   }
 
   tags = local.common_tags
+
+  depends_on = [azurerm_cognitive_account_connection_account_managed_identity.ai_foundry_key_vault]
 }
 
 ## Create connection between AI Foundry project and Storage Account
