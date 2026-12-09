@@ -14,6 +14,11 @@ output "search_service_name" {
   value       = azurerm_search_service.search.name
 }
 
+output "search_serverless_service_name" {
+  description = "The name of the separate serverless Azure AI Search service."
+  value       = azapi_resource.search_serverless.name
+}
+
 output "cosmos_account_name" {
   description = "The name of the Cosmos DB account"
   value       = azurerm_cosmosdb_account.cosmos.name
