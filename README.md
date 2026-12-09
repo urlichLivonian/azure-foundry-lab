@@ -15,6 +15,8 @@ The repository also serves as an experimental environment for AI-assisted infras
 - Poetry
 - Terraform >= 1.15
 
+For a ready-to-use cloud development environment, see the [GitHub Codespaces dev container](.devcontainer/README.md). It installs the project tools without signing in to Azure or accessing Terraform State.
+
 ## Bootstrapping
 
 Follow the instructions in [./infra/bootstrap/README.md](./infra/bootstrap/README.md) to set up the required tools and environment.
@@ -250,6 +252,10 @@ Separate private containers should be used for Terraform State, deployment Plans
 
 ```text
 azure-foundry-lab/
+├── .devcontainer/
+│   ├── Dockerfile
+│   ├── devcontainer.json
+│   └── README.md
 ├── .github/
 │   ├── copilot-instructions.md
 │   ├── instructions/
