@@ -2,6 +2,8 @@
 
 This repository has two workflows. `terraform-ci.yaml` checks every pull request and push to `main` without Azure credentials. `terraform-deploy.yaml` runs only when a trusted user manually selects **plan** or **apply** on `main`. It never deploys on a push or pull request.
 
+The workflows pin `actions/checkout` to v6.0.3 because this repository uses Git's SHA-256 object format. Earlier checkout versions cannot reliably initialize and fetch this repository or its pull request merge commits.
+
 The deployment workflow is **not ready to run** until the GitHub Environments, Microsoft Entra federated identities, RBAC, and private Azure Blob container below are configured and reviewed. Creating these external resources and permissions is a separate, authorized operation.
 
 ## Trust and data flow
@@ -56,6 +58,7 @@ The workflow suppresses detailed Terraform and Azure Blob command output in publ
 
 ## References
 
+- [actions/checkout v6.0.3 release notes](https://github.com/actions/checkout/releases/tag/v6.0.3)
 - [GitHub deployment environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 - [Azure OIDC for GitHub Actions](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)
 - [Terraform AzureRM backend authentication](https://developer.hashicorp.com/terraform/language/backend/azurerm)
