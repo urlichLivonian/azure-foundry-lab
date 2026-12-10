@@ -8,12 +8,22 @@ The deployment workflow is **not ready to run** until the GitHub Environments, M
 
 ## Trust and data flow
 
-1. CI checks formatting, initializes Terraform with the backend disabled, validates the `infra/` root, runs TFLint, and tests the deployment safety helpers. Its `GITHUB_TOKEN` has only `contents: read`; it has no `id-token: write` and receives no environment secrets.
+1. CI runs the required pre-commit checks, initializes Terraform with the backend disabled, validates the `infra/` root, runs TFLint, and tests the deployment safety helpers. Its `GITHUB_TOKEN` has only `contents: read`; it has no `id-token: write` and receives no environment secrets.
 2. A **plan** dispatch on `main` uses the `lab-plan` Environment and its federated identity. Terraform reads and locks remote State through Microsoft Entra ID. The binary plan is uploaded to a **private plan container**, separate from the State container, at `lab/<run-id>/<attempt>/plan.tfplan`.
 3. The plan run summary shows only create/update/delete/replace/read counts, its run ID, attempt, commit, and SHA-256 digest. It does not publish plan contents, resource names, plan JSON, or detailed logs.
 4. After reviewing the private plan, a user manually dispatches **apply** with the run ID, attempt, digest, and the exact text `APPLY`. The `lab-apply` Environment should require a reviewer. The job verifies the plan run and current `main` commit, downloads the blob, checks the digest, rejects deletion or replacement unless `allow_destroy` was selected, and applies the downloaded binary plan.
 
 GitHub workflow logs and summaries are publicly visible for this repository. The plan digest and action counts are intentionally public; the plan file and Terraform command output are not.
+
+## Provider lock file
+
+The supported developer and CI platforms are macOS on Apple Silicon (`darwin_arm64`), macOS on Intel (`darwin_amd64`), Linux on x86-64 (`linux_amd64`), and Windows on x86-64 (`windows_amd64`). The committed `infra/.terraform.lock.hcl` must include provider checksums for all four. After intentionally updating provider selections, run the following command from `infra/` and review the lock-file diff:
+
+```sh
+terraform providers lock -platform=darwin_arm64 -platform=darwin_amd64 -platform=linux_amd64 -platform=windows_amd64
+```
+
+The local pre-commit hook and public CI run the same read-only lock-file check against all four platforms. The check uses a temporary copy of Terraform configuration and downloads signed provider packages from the public Terraform Registry. It does not contact Azure or the remote backend. CI also uses `terraform init -lockfile=readonly`; missing Linux package hashes can let initialization finish with a warning but cause `terraform validate` to reject the unpacked providers.
 
 ## GitHub configuration required
 
@@ -58,6 +68,7 @@ The workflow suppresses detailed Terraform and Azure Blob command output in publ
 
 ## References
 
+- [Terraform dependency lock file](https://developer.hashicorp.com/terraform/language/files/dependency-lock)
 - [actions/checkout v6.0.3 release notes](https://github.com/actions/checkout/releases/tag/v6.0.3)
 - [GitHub deployment environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 - [Azure OIDC for GitHub Actions](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)

@@ -1,0 +1,23 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: terraform-fmt
+        name: Check Terraform formatting
+        entry: terraform fmt -check
+        language: system
+        files: \.tf$
+
+      - id: terraform-provider-lock-platforms
+        name: Check Terraform provider lock for supported platforms
+        entry: python .github/scripts/check_provider_lock.py
+        language: system
+        files: ^infra/(.*\.tf|\.terraform\.lock\.hcl)$
+        pass_filenames: false

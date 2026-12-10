@@ -13,6 +13,7 @@ The repository also serves as an experimental environment for AI-assisted infras
 - Azure CLI installed and authenticated
 - Python 3.13 (via pyenv)
 - Poetry
+- pipx (for isolated pre-commit installation)
 - Terraform >= 1.15
 
 For a ready-to-use cloud development environment, see the [GitHub Codespaces dev container](.devcontainer/README.md). It installs the project tools without signing in to Azure or accessing Terraform State.
@@ -32,6 +33,16 @@ poetry env use $(pyenv which python)
 poetry install
 poetry run python --version   # or: source .venv/bin/activate
 ```
+
+Install the required Git hooks separately from Poetry's project environment:
+
+```sh
+pipx install pre-commit==4.7.0
+pre-commit install --install-hooks
+pre-commit run --all-files
+```
+
+Install [pipx](https://pipx.pypa.io/stable/how-to/install-pipx.html) for your operating system first. The pre-commit configuration checks basic file hygiene, Terraform formatting, and provider-lock coverage for the supported platforms. The provider-lock check downloads signed packages from the public Terraform Registry when Terraform files change; it does not access Azure or Terraform State. The dev container installs the hook automatically, and CI runs the same checks so a skipped local hook cannot bypass them.
 
 ## Objectives
 
