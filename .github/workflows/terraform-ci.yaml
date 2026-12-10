@@ -28,12 +28,16 @@ jobs:
       - name: Set up pre-commit with pipx
         shell: bash
         run: |
+          # The hosted runner's /opt/pipx location may be group-writable.
+          export PIPX_HOME="${RUNNER_TEMP}/pipx-home"
+          export PIPX_BIN_DIR="${RUNNER_TEMP}/pipx-bin"
           python3 -m venv "${RUNNER_TEMP}/pipx-bootstrap"
           "${RUNNER_TEMP}/pipx-bootstrap/bin/pip" install pipx==1.19.4
           "${RUNNER_TEMP}/pipx-bootstrap/bin/pipx" install pre-commit==4.7.0
 
       - name: Run required pre-commit checks
-        run: $HOME/.local/bin/pre-commit run --all-files
+        run: |
+          "${RUNNER_TEMP}/pipx-bin/pre-commit" run --all-files
 
       - name: Initialize without Azure backend
         working-directory: infra
