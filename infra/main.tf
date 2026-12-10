@@ -59,6 +59,26 @@ resource "azurerm_search_service" "search" {
   tags = local.common_tags
 }
 
+## Create a separate consumption-based Azure AI Search service for serverless experiments
+resource "azapi_resource" "search_serverless" {
+  type      = "Microsoft.Search/searchServices@2026-11-01"
+  name      = "${module.naming.search_service.name}-serverless"
+  parent_id = azurerm_resource_group.ai_lab.id
+  location  = azurerm_resource_group.ai_lab.location
+
+  body = {
+    sku = {
+      name = "serverless"
+    }
+    properties = {
+      disableLocalAuth    = true
+      publicNetworkAccess = "Enabled"
+    }
+  }
+
+  tags = local.common_tags
+}
+
 ## Create Cosmos DB for agent threads
 resource "azurerm_cosmosdb_account" "cosmos" {
   name                = module.naming.cosmosdb_account.name

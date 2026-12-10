@@ -858,4 +858,3 @@ Inspect `git diff --check` and the complete diff; confirm the resource group add
 - Task 8 adds both the approved spec and this plan to its documentation scope and marks documentation steps complete only after review and `git diff --check`.
 - Validation uses only local formatting, backend-disabled initialization, validation, lint, and diff checks; no Azure deployment or Terraform plan is permitted.
 - The only unresolved operational action is a future, separately approved deployment after per-service regional availability and the Cosmos documentation conflict and Agent Service prerequisites are revalidated.
-

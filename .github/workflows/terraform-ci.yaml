@@ -1,0 +1,60 @@
+name: Terraform CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Terraform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Set up pre-commit with pipx
+        shell: bash
+        run: |
+          # The hosted runner's /opt/pipx location may be group-writable.
+          export PIPX_HOME="${RUNNER_TEMP}/pipx-home"
+          export PIPX_BIN_DIR="${RUNNER_TEMP}/pipx-bin"
+          python3 -m venv "${RUNNER_TEMP}/pipx-bootstrap"
+          "${RUNNER_TEMP}/pipx-bootstrap/bin/pip" install pipx==1.19.4
+          "${RUNNER_TEMP}/pipx-bootstrap/bin/pipx" install pre-commit==4.7.0
+
+      - name: Run required pre-commit checks
+        run: |
+          "${RUNNER_TEMP}/pipx-bin/pre-commit" run --all-files
+
+      - name: Initialize without Azure backend
+        working-directory: infra
+        run: terraform init -backend=false -lockfile=readonly -input=false
+
+      - name: Validate Terraform
+        working-directory: infra
+        run: terraform validate -no-color
+
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.64.0
+
+      - name: Lint Terraform
+        working-directory: infra
+        run: tflint
+
+      - name: Test deployment safety helpers
+        run: python3 -m unittest discover -s .github/scripts/tests -v
