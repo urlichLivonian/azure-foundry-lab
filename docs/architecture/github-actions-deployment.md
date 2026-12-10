@@ -15,6 +15,8 @@ The deployment workflow is **not ready to run** until the GitHub Environments, M
 
 GitHub workflow logs and summaries are publicly visible for this repository. The plan digest, action counts, and resource types are intentionally public; the plan file and Terraform command output are not. A sanitizer that only removes Terraform fields marked `sensitive` would not protect unmarked names or values. The summary therefore uses a strict allowlist of action labels and resource type names, without rendering resource addresses or attribute diffs.
 
+Keep Azure CLI's default JSON output available to `azure/login`, which parses `az version` during sign-in. Blob upload and download commands explicitly use `--output none` and redirect their detailed output to runner-local logs, so they do not publish deployment data.
+
 ## Provider lock file
 
 The supported developer and CI platforms are macOS on Apple Silicon (`darwin_arm64`), macOS on Intel (`darwin_amd64`), Linux on x86-64 (`linux_amd64`), and Windows on x86-64 (`windows_amd64`). The committed `infra/.terraform.lock.hcl` must include provider checksums for all four. After intentionally updating provider selections, run the following command from `infra/` and review the lock-file diff:
