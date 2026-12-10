@@ -5,25 +5,26 @@
 
 ## Context
 
-The repository is public and contains a Terraform root under `infra/`. The existing GitHub Actions workflow files are empty. Terraform State, saved plans, plan JSON, and detailed deployment logs can contain confidential Azure data. CI must accept untrusted pull requests without exposing Azure access; deployment must use secretless authentication and apply an explicitly reviewed plan.
+The repository is public and contains a Terraform root under `infra/`. Terraform State, saved plans, plan JSON, and detailed deployment logs can contain confidential Azure data. CI must accept untrusted pull requests without exposing Azure access; deployment must use secretless authentication and apply an explicitly reviewed plan.
 
 ## Decision
 
-Run formatting, provider-lock coverage checks for supported platforms, backend-disabled initialization, validation, and linting on pull requests and pushes to `main` with read-only GitHub permissions and no Azure credentials. Use a separate manually dispatched deployment workflow, restricted to `main`, with distinct `lab-plan` and `lab-apply` GitHub Environments and federated Azure identities. Store saved plans only in a private Azure Blob container, separate from the State container. A plan run publishes only action counts, its run ID, attempt, commit, and SHA-256 digest. A later manual apply run must supply that digest and the plan run identifiers, verify that the plan run succeeded on the current `main` commit, download the plan, recheck its digest and destructive actions, and apply that exact binary plan. No deployment occurs on push or pull request.
+Run formatting, provider-lock coverage checks for supported platforms, backend-disabled initialization, validation, and linting on pull requests and pushes to `main` with read-only GitHub permissions and no Azure credentials. Use a separate manually dispatched deployment workflow, restricted to `main`, with distinct `lab-plan` and `lab-apply` GitHub Environments and federated Azure identities. Both `plan` and `apply` operations first create a saved plan in `lab-plan`. A `plan` run stops there; an `apply` run waits for required `lab-apply` approval and then applies the exact saved plan from the same run. Store saved plans only in a private Azure Blob container, separate from the State container. Publish only action counts by resource type, a destructive-action flag, commit, run identifiers, and the SHA-256 digest. Pass the digest internally between jobs. Reject deletion or replacement in an apply run unless `allow_destroy` was explicitly enabled. No deployment occurs on push or pull request.
 
 ## Alternatives considered
 
 1. Upload plans as GitHub Actions artifacts: rejected because public workflow artifacts and logs are not an appropriate store for confidential plans.
 2. Re-plan during apply: rejected because the applied plan would differ from the reviewed plan.
-3. Automatic apply after a plan job: rejected because an environment without configured protection could begin applying before human review.
+3. Separate plan and apply workflow runs with manually supplied plan identifiers and digest: rejected because the handoff is error-prone while a job dependency can bind the same-run plan to the apply job.
+4. Publishing a redacted attribute diff in GitHub: rejected because Terraform's sensitivity markings do not cover every confidential name or value.
 
 ## Consequences
 
-Two manual workflow runs and a private plan container are required for each deployment. Plan and apply identities need different federated credentials tied to their GitHub Environments and their own least-privilege Azure RBAC. The apply environment should require reviewers and restrict deployment to `main`; these settings and Azure identities are external prerequisites and are not created by these workflow files. The deployment workflow cannot work until those prerequisites are configured and tested.
+An apply requires one manual workflow run and a private plan container. Plan and apply identities need different federated credentials tied to their GitHub Environments and their own least-privilege Azure RBAC. The apply environment must require reviewers and restrict deployment to `main`; these settings and Azure identities are external prerequisites and are not created by these workflow files. A reviewer must retrieve and inspect the exact private plan before approval. The workflow cannot prove the plan was opened. The deployment workflow cannot work until the external prerequisites are configured and tested. Workflow-level concurrency holds other deployment runs while an apply waits for approval.
 
 ## Security implications
 
-Untrusted pull requests never receive OIDC permission or Azure credentials. Environment-scoped identifiers and backend settings stay out of the repository. Saved plans and detailed Terraform output never enter GitHub logs, summaries, caches, or artifacts. The plan digest is not confidential and protects against applying different blob content. The plan identity can write the private plan container; the apply identity needs only read access there. The backend retains Microsoft Entra authentication. Human reviewers must inspect the private plan before dispatching apply; a digest alone does not explain its effects.
+Untrusted pull requests never receive OIDC permission or Azure credentials. Environment-scoped identifiers and backend settings stay out of the repository. Saved plans and detailed Terraform output never enter GitHub logs, summaries, caches, or artifacts. Resource type names and action counts are intentionally public; addresses and attribute values stay private. The plan digest is not confidential and protects against applying different blob content. The plan identity can write the private plan container; the apply identity needs only read access there. The backend retains Microsoft Entra authentication. Human reviewers must inspect the private plan before approving apply; a digest alone does not explain its effects. Approval protection must be configured on `lab-apply` outside the workflow.
 
 ## Cost implications
 

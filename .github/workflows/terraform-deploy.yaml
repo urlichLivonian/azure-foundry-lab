@@ -4,28 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Create a plan or apply a previously reviewed plan
+        description: Create a plan, or plan and apply after review
         required: true
         type: choice
         options: [plan, apply]
-      plan_run_id:
-        description: Plan workflow run ID (apply only)
-        required: false
-        type: string
-      plan_attempt:
-        description: Plan run attempt number (apply only)
-        required: false
-        type: string
-      plan_sha256:
-        description: SHA-256 digest shown by the plan run (apply only)
-        required: false
-        type: string
-      confirm_apply:
-        description: Enter APPLY after reviewing the private plan (apply only)
-        required: false
-        type: string
       allow_destroy:
-        description: Explicitly permit deletion or replacement in the reviewed plan
+        description: Permit deletion or replacement after plan review and approval
         required: false
         type: boolean
         default: false
@@ -38,10 +22,12 @@ concurrency:
 
 jobs:
   plan:
-    if: github.ref == 'refs/heads/main' && inputs.operation == 'plan'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: lab-plan
     timeout-minutes: 60
+    outputs:
+      plan_sha256: ${{ steps.upload.outputs.plan_sha256 }}
     permissions:
       contents: read
       id-token: write
@@ -103,6 +89,7 @@ jobs:
           fi
 
       - name: Create private Terraform plan
+        id: summary
         working-directory: infra
         shell: bash
         run: |
@@ -117,6 +104,7 @@ jobs:
             | python3 "${GITHUB_WORKSPACE}/.github/scripts/plan_summary.py"
 
       - name: Save plan in private Azure Blob container
+        id: upload
         shell: bash
         run: |
           blob_name="lab/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/plan.tfplan"
@@ -132,13 +120,27 @@ jobs:
             exit 1
           fi
           plan_hash=$(sha256sum "${RUNNER_TEMP}/plan.tfplan" | cut -d ' ' -f 1)
+          printf 'plan_sha256=%s\n' "$plan_hash" >> "$GITHUB_OUTPUT"
           {
-            printf '### Apply inputs\n\n'
+            printf '### Private plan review\n\n'
             printf -- '- Plan run ID: `%s`\n' "$GITHUB_RUN_ID"
             printf -- '- Plan attempt: `%s`\n' "$GITHUB_RUN_ATTEMPT"
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
             printf -- '- Plan SHA-256: `%s`\n' "$plan_hash"
+            printf '\nReview the full plan in the private Azure Blob container before approving apply.\n'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Block destructive plan without permission
+        if: inputs.operation == 'apply'
+        shell: bash
+        env:
+          PLAN_HAS_DESTROY: ${{ steps.summary.outputs.contains_destroy }}
+          ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+        run: |
+          if [[ "$PLAN_HAS_DESTROY" == 'true' && "$ALLOW_DESTROY" != 'true' ]]; then
+            echo '::error::The plan contains deletion or replacement. Rerun with allow_destroy only after reviewing the private plan.'
+            exit 1
+          fi
 
       - name: Remove runner-local plan and logs
         if: always()
@@ -147,12 +149,12 @@ jobs:
 
   apply:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'apply'
+    needs: plan
     runs-on: ubuntu-24.04
     environment: lab-apply
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: read
       id-token: write
     env:
       ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -168,17 +170,14 @@ jobs:
       TF_BACKEND_CONTAINER: ${{ secrets.TF_BACKEND_CONTAINER }}
       TF_BACKEND_KEY: ${{ secrets.TF_BACKEND_KEY }}
       TF_PLAN_CONTAINER: ${{ secrets.TF_PLAN_CONTAINER }}
-      PLAN_RUN_ID: ${{ inputs.plan_run_id }}
-      PLAN_ATTEMPT: ${{ inputs.plan_attempt }}
-      PLAN_SHA256: ${{ inputs.plan_sha256 }}
-      CONFIRM_APPLY: ${{ inputs.confirm_apply }}
+      PLAN_SHA256: ${{ needs.plan.outputs.plan_sha256 }}
       ALLOW_DESTROY: ${{ inputs.allow_destroy }}
     steps:
-      - name: Check explicit approval inputs and configuration
+      - name: Check plan digest and configuration
         shell: bash
         run: |
-          if [[ "$CONFIRM_APPLY" != 'APPLY' || ! "$PLAN_RUN_ID" =~ ^[0-9]+$ || ! "$PLAN_ATTEMPT" =~ ^[0-9]+$ || ! "$PLAN_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
-            echo '::error::Apply requires APPLY confirmation, numeric plan run and attempt, and a SHA-256 digest.'
+          if [[ ! "$PLAN_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo '::error::The preceding plan job did not provide a valid SHA-256 digest.'
             exit 1
           fi
           for name in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID TF_BACKEND_RESOURCE_GROUP TF_BACKEND_STORAGE_ACCOUNT TF_BACKEND_CONTAINER TF_BACKEND_KEY TF_PLAN_CONTAINER; do
@@ -188,24 +187,19 @@ jobs:
             fi
           done
 
-      - name: Check out current main commit
+      - name: Check out planned commit
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
 
-      - name: Verify successful plan run and commit
+      - name: Verify main still points to the planned commit
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          export EXPECTED_WORKFLOW_ID
-          EXPECTED_WORKFLOW_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/terraform-deploy.yaml" --jq .id)
-          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PLAN_RUN_ID}" \
-            | python3 .github/scripts/verify_plan_run.py
-          plan_jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PLAN_RUN_ID}/attempts/${PLAN_ATTEMPT}/jobs" \
-            --jq '[.jobs[] | select(.name == "plan" and .conclusion == "success")] | length')
-          if [[ "$plan_jobs" != '1' ]]; then
-            echo '::error::The referenced run did not complete a plan job successfully.'
+          current_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
+            echo '::error::main moved after the plan was created. Start a new plan.'
             exit 1
           fi
 
@@ -225,7 +219,7 @@ jobs:
       - name: Download and verify private plan
         shell: bash
         run: |
-          blob_name="lab/${PLAN_RUN_ID}/${PLAN_ATTEMPT}/plan.tfplan"
+          blob_name="lab/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/plan.tfplan"
           if ! az storage blob download \
             --account-name "$TF_BACKEND_STORAGE_ACCOUNT" \
             --container-name "$TF_PLAN_CONTAINER" \
@@ -266,7 +260,18 @@ jobs:
           fi
           terraform show -json "${RUNNER_TEMP}/plan.tfplan" \
             2> "${RUNNER_TEMP}/terraform-show.log" \
-            | python3 "${GITHUB_WORKSPACE}/.github/scripts/plan_summary.py" "${summary_args[@]}"
+            | python3 "${GITHUB_WORKSPACE}/.github/scripts/plan_summary.py" --check-only "${summary_args[@]}"
+
+      - name: Recheck main before apply
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
+            echo '::error::main moved after the plan was created. Start a new plan.'
+            exit 1
+          fi
 
       - name: Apply the exact reviewed plan
         working-directory: infra
@@ -278,7 +283,7 @@ jobs:
             exit 1
           fi
           printf 'Applied reviewed plan from run `%s`, attempt `%s`, commit `%s`.\n' \
-            "$PLAN_RUN_ID" "$PLAN_ATTEMPT" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove runner-local plan and logs
         if: always()

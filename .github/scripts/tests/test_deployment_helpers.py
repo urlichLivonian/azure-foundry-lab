@@ -4,16 +4,58 @@ import sys
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from plan_summary import has_destroy, summarize  # noqa: E402
-from verify_plan_run import verify_run  # noqa: E402
+from plan_summary import has_destroy, summarize, summarize_by_type  # noqa: E402
 
 
 class PlanSummaryTests(unittest.TestCase):
+    def test_groups_actions_by_type_without_publishing_values(self) -> None:
+        plan = {
+            "resource_changes": [
+                {
+                    "type": "azurerm_storage_account",
+                    "address": "module.secret.azurerm_storage_account.customer-name",
+                    "change": {"actions": ["update"], "before": {"account_key": "private-key"}},
+                },
+                {"type": "azurerm_storage_account", "change": {"actions": ["create"]}},
+                {"type": "azurerm_search_service", "change": {"actions": ["delete", "create"]}},
+            ]
+        }
+        by_type = summarize_by_type(plan)
+        self.assertEqual(by_type["azurerm_storage_account"]["create"], 1)
+        self.assertEqual(by_type["azurerm_storage_account"]["update"], 1)
+        self.assertEqual(by_type["azurerm_search_service"]["replace"], 1)
+
+        env = os.environ.copy()
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "plan_summary.py")],
+            input=json.dumps(plan),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("azurerm_storage_account", result.stdout)
+        self.assertIn("azurerm_search_service", result.stdout)
+        self.assertNotIn("customer-name", result.stdout + result.stderr)
+        self.assertNotIn("private-key", result.stdout + result.stderr)
+
+    def test_rejects_untrusted_type_label_in_public_summary(self) -> None:
+        plan = {"resource_changes": [{
+            "type": "secret-name<script>",
+            "change": {"actions": ["create"]},
+        }]}
+        by_type = summarize_by_type(plan)
+        self.assertEqual(by_type["other"]["create"], 1)
+        self.assertNotIn("secret-name", str(by_type))
+
     def test_counts_actions_without_exposing_resource_data(self) -> None:
         plan = {
             "resource_changes": [
@@ -48,46 +90,47 @@ class PlanSummaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertNotIn("confidential-resource", result.stdout + result.stderr)
 
+    def test_cli_exposes_only_destroy_boolean_to_downstream_job(self) -> None:
+        plan = {"resource_changes": [{
+            "type": "azurerm_search_service",
+            "address": "confidential-resource",
+            "change": {"actions": ["delete"]},
+        }]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            summary = Path(directory) / "summary"
+            env = os.environ.copy()
+            env["GITHUB_OUTPUT"] = str(output)
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parents[1] / "plan_summary.py")],
+                input=json.dumps(plan),
+                text=True,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(output.read_text(), "contains_destroy=true\n")
+            self.assertNotIn("confidential-resource", summary.read_text())
 
-class PlanRunVerificationTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.run = {
-            "repository": {"full_name": "example/lab"},
-            "workflow_id": 10,
-            "id": 100,
-            "run_attempt": 2,
-            "event": "workflow_dispatch",
-            "conclusion": "success",
-            "head_branch": "main",
-            "head_sha": "a" * 40,
-        }
-        self.expected = {
-            "repository": "example/lab",
-            "commit": "a" * 40,
-            "workflow_id": 10,
-            "run_id": 100,
-            "attempt": 2,
-        }
-
-    def test_accepts_successful_current_main_plan_run(self) -> None:
-        verify_run(self.run, **self.expected)
-
-    def test_rejects_different_commit(self) -> None:
-        self.run["head_sha"] = "b" * 40
-        with self.assertRaisesRegex(ValueError, "commit"):
-            verify_run(self.run, **self.expected)
-
-    def test_rejects_different_workflow_or_attempt(self) -> None:
-        self.run["workflow_id"] = 11
-        self.run["run_attempt"] = 3
-        with self.assertRaisesRegex(ValueError, "workflow, attempt"):
-            verify_run(self.run, **self.expected)
-
-    def test_rejects_untrusted_trigger_and_failed_run(self) -> None:
-        self.run["event"] = "pull_request"
-        self.run["conclusion"] = "failure"
-        with self.assertRaisesRegex(ValueError, "trigger, result"):
-            verify_run(self.run, **self.expected)
+    def test_check_only_rejects_destroy_without_writing_summary(self) -> None:
+        plan = {"resource_changes": [{"change": {"actions": ["delete"]}}]}
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            env = os.environ.copy()
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parents[1] / "plan_summary.py"),
+                 "--check-only", "--reject-destroy"],
+                input=json.dumps(plan),
+                text=True,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(summary.exists())
 
 
 if __name__ == "__main__":

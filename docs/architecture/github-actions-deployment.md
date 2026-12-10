@@ -9,11 +9,11 @@ The deployment workflow is **not ready to run** until the GitHub Environments, M
 ## Trust and data flow
 
 1. CI runs the required pre-commit checks, initializes Terraform with the backend disabled, validates the `infra/` root, runs TFLint, and tests the deployment safety helpers. Its `GITHUB_TOKEN` has only `contents: read`; it has no `id-token: write` and receives no environment secrets.
-2. A **plan** dispatch on `main` uses the `lab-plan` Environment and its federated identity. Terraform reads and locks remote State through Microsoft Entra ID. The binary plan is uploaded to a **private plan container**, separate from the State container, at `lab/<run-id>/<attempt>/plan.tfplan`.
-3. The plan run summary shows only create/update/delete/replace/read counts, its run ID, attempt, commit, and SHA-256 digest. It does not publish plan contents, resource names, plan JSON, or detailed logs.
-4. After reviewing the private plan, a user manually dispatches **apply** with the run ID, attempt, digest, and the exact text `APPLY`. The `lab-apply` Environment should require a reviewer. The job verifies the plan run and current `main` commit, downloads the blob, checks the digest, rejects deletion or replacement unless `allow_destroy` was selected, and applies the downloaded binary plan.
+2. A dispatch on `main` with either operation first runs a **plan** job using the `lab-plan` Environment and its federated identity. Terraform reads and locks remote State through Microsoft Entra ID. The binary plan is uploaded to a **private plan container**, separate from the State container, at `lab/<run-id>/<attempt>/plan.tfplan`.
+3. The public plan summary shows action counts by resource type, whether deletion or replacement is present, its run ID, attempt, commit, and SHA-256 digest. It does not publish resource addresses, names, attribute values, plan JSON, or detailed logs. The full plan is available only from the private container.
+4. With `operation=plan`, the workflow stops after the plan job. With `operation=apply`, a successful plan job is followed by an **apply** job waiting for approval in `lab-apply`. After approval, that job verifies `main` still points to the planned commit, downloads the plan from this same run and attempt, checks its digest and destructive actions, rechecks `main` immediately before apply, and applies that exact binary plan. It never re-plans after approval.
 
-GitHub workflow logs and summaries are publicly visible for this repository. The plan digest and action counts are intentionally public; the plan file and Terraform command output are not.
+GitHub workflow logs and summaries are publicly visible for this repository. The plan digest, action counts, and resource types are intentionally public; the plan file and Terraform command output are not. A sanitizer that only removes Terraform fields marked `sensitive` would not protect unmarked names or values. The summary therefore uses a strict allowlist of action labels and resource type names, without rendering resource addresses or attribute diffs.
 
 ## Provider lock file
 
@@ -27,7 +27,7 @@ The local pre-commit hook and public CI run the same read-only lock-file check a
 
 ## GitHub configuration required
 
-Create two GitHub Environments named exactly `lab-plan` and `lab-apply`. Restrict both to the `main` deployment branch. Configure required reviewers for `lab-apply`; consider disabling administrator bypass and preventing self-review if a second reviewer is available. Protect `main` so changes to Terraform and workflows require review before they can receive deployment credentials. The workflow does not create or verify these repository settings.
+Create two GitHub Environments named exactly `lab-plan` and `lab-apply`. Restrict both to the `main` deployment branch. **Configure required reviewers for `lab-apply`; the workflow file alone cannot enforce this setting.** Disable administrator bypass, and prevent self-review if a second reviewer is available. Protect `main` so changes to Terraform and workflows require review before they can receive deployment credentials. The workflow does not create or verify these repository settings.
 
 Set the following **environment secrets in both environments**. `AZURE_CLIENT_ID` differs between `lab-plan` and `lab-apply`; the other settings normally describe the same lab subscription and backend:
 
@@ -59,12 +59,11 @@ Set a short Blob lifecycle retention period for saved plans after deciding how l
 
 ## Review and apply procedure
 
-1. Run **Terraform Deploy** on `main` with `operation=plan`. Inspect its sanitized summary and record the run ID, attempt, commit, and digest.
-2. With an authorized local Entra identity that can read the private plan container, download `lab/<run-id>/<attempt>/plan.tfplan` using `az storage blob download --auth-mode login` into a protected local directory. Verify its SHA-256 digest against the run summary. Review it with `terraform show` in that protected directory. **The rendered plan can contain secrets and real infrastructure identifiers; do not paste it into GitHub or public support channels.**
-3. Confirm `main` still points to the plan's commit. Run **Terraform Deploy** again on `main` with `operation=apply`, filling the plan run ID, attempt, digest, and `confirm_apply=APPLY`. Select `allow_destroy` only after explicitly reviewing every deletion or replacement.
-4. Approve the `lab-apply` Environment deployment after checking the reviewed plan and inputs. If State or `main` changes, create and review a new plan. Terraform may also reject a saved plan if State changed since it was created.
+1. Run **Terraform Deploy** on `main` with `operation=plan` to inspect changes without applying, or `operation=apply` to request approval after planning. The only other input is `allow_destroy`, which defaults to `false`. An apply run whose plan contains deletion or replacement fails before approval unless this input was enabled; its summary remains available. To allow destructive actions, start a new apply run with `allow_destroy=true` and review its new plan.
+2. Read the public summary for action counts by resource type. With an authorized local Entra identity that can read the private plan container, download `lab/<run-id>/<attempt>/plan.tfplan` for **this run** using `az storage blob download --auth-mode login` into a protected local directory. Verify its SHA-256 digest against the summary, then review it with `terraform show` in that directory. **The rendered plan can contain secrets and real infrastructure identifiers; do not paste it into GitHub or public support channels.** A plan-only run cannot be passed to a later apply run; start `operation=apply` to create a new plan.
+3. Approve the pending `lab-apply` job only after reviewing that exact private plan, including every deletion or replacement. GitHub enforces the configured environment approval but cannot prove that the reviewer opened the private plan. If `main` advances, the apply job fails and a new run is required. Terraform may also reject the saved plan if State changed after planning.
 
-The workflow suppresses detailed Terraform and Azure Blob command output in public logs and deletes runner-local copies at job end. Failed runs show a generic error; investigate with an authorized local reproduction or a separately designed private diagnostics process. No plan or State file is uploaded as a GitHub Actions artifact or cache.
+The workflow suppresses detailed Terraform and Azure Blob command output in public logs and deletes runner-local copies at job end. Failed runs show a generic error; investigate with an authorized local reproduction or a separately designed private diagnostics process. No plan or State file is uploaded as a GitHub Actions artifact or cache. The workflow-level concurrency group serializes deployment runs, including the wait for apply approval; other deployment requests may wait while review is pending.
 
 ## References
 
