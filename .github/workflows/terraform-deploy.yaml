@@ -1,0 +1,286 @@
+name: Terraform Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Create a plan or apply a previously reviewed plan
+        required: true
+        type: choice
+        options: [plan, apply]
+      plan_run_id:
+        description: Plan workflow run ID (apply only)
+        required: false
+        type: string
+      plan_attempt:
+        description: Plan run attempt number (apply only)
+        required: false
+        type: string
+      plan_sha256:
+        description: SHA-256 digest shown by the plan run (apply only)
+        required: false
+        type: string
+      confirm_apply:
+        description: Enter APPLY after reviewing the private plan (apply only)
+        required: false
+        type: string
+      allow_destroy:
+        description: Explicitly permit deletion or replacement in the reviewed plan
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: terraform-lab
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'plan'
+    runs-on: ubuntu-24.04
+    environment: lab-plan
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: 'true'
+      ARM_USE_AZUREAD: 'true'
+      AZURE_CORE_ONLY_SHOW_ERRORS: 'true'
+      AZURE_CORE_OUTPUT: none
+      TF_IN_AUTOMATION: 'true'
+      TF_BACKEND_RESOURCE_GROUP: ${{ secrets.TF_BACKEND_RESOURCE_GROUP }}
+      TF_BACKEND_STORAGE_ACCOUNT: ${{ secrets.TF_BACKEND_STORAGE_ACCOUNT }}
+      TF_BACKEND_CONTAINER: ${{ secrets.TF_BACKEND_CONTAINER }}
+      TF_BACKEND_KEY: ${{ secrets.TF_BACKEND_KEY }}
+      TF_PLAN_CONTAINER: ${{ secrets.TF_PLAN_CONTAINER }}
+    steps:
+      - name: Check required configuration
+        shell: bash
+        run: |
+          for name in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID TF_BACKEND_RESOURCE_GROUP TF_BACKEND_STORAGE_ACCOUNT TF_BACKEND_CONTAINER TF_BACKEND_KEY TF_PLAN_CONTAINER; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing environment secret: ${name}"
+              exit 1
+            fi
+          done
+
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Initialize Terraform backend
+        working-directory: infra
+        shell: bash
+        run: |
+          if ! terraform init -input=false -lockfile=readonly \
+            -backend-config="resource_group_name=${TF_BACKEND_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${TF_BACKEND_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${TF_BACKEND_CONTAINER}" \
+            -backend-config="key=${TF_BACKEND_KEY}" \
+            > "${RUNNER_TEMP}/terraform-init.log" 2>&1; then
+            echo '::error::Terraform initialization failed. Detailed output was not published.'
+            exit 1
+          fi
+
+      - name: Create private Terraform plan
+        working-directory: infra
+        shell: bash
+        run: |
+          if ! terraform plan -input=false -no-color -out="${RUNNER_TEMP}/plan.tfplan" \
+            > "${RUNNER_TEMP}/terraform-plan.log" 2>&1; then
+            echo '::error::Terraform plan failed. Detailed output was not published.'
+            exit 1
+          fi
+          printf '## Terraform plan\n\n' >> "$GITHUB_STEP_SUMMARY"
+          terraform show -json "${RUNNER_TEMP}/plan.tfplan" \
+            2> "${RUNNER_TEMP}/terraform-show.log" \
+            | python3 "${GITHUB_WORKSPACE}/.github/scripts/plan_summary.py"
+
+      - name: Save plan in private Azure Blob container
+        shell: bash
+        run: |
+          blob_name="lab/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/plan.tfplan"
+          if ! az storage blob upload \
+            --account-name "$TF_BACKEND_STORAGE_ACCOUNT" \
+            --container-name "$TF_PLAN_CONTAINER" \
+            --name "$blob_name" \
+            --file "${RUNNER_TEMP}/plan.tfplan" \
+            --type block --if-none-match '*' --overwrite false \
+            --auth-mode login --output none --only-show-errors \
+            > "${RUNNER_TEMP}/blob-upload.log" 2>&1; then
+            echo '::error::Private plan upload failed. Detailed output was not published.'
+            exit 1
+          fi
+          plan_hash=$(sha256sum "${RUNNER_TEMP}/plan.tfplan" | cut -d ' ' -f 1)
+          {
+            printf '### Apply inputs\n\n'
+            printf -- '- Plan run ID: `%s`\n' "$GITHUB_RUN_ID"
+            printf -- '- Plan attempt: `%s`\n' "$GITHUB_RUN_ATTEMPT"
+            printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Plan SHA-256: `%s`\n' "$plan_hash"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove runner-local plan and logs
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/plan.tfplan" "${RUNNER_TEMP}"/terraform-*.log "${RUNNER_TEMP}/blob-upload.log"
+
+  apply:
+    if: github.ref == 'refs/heads/main' && inputs.operation == 'apply'
+    runs-on: ubuntu-24.04
+    environment: lab-apply
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: 'true'
+      ARM_USE_AZUREAD: 'true'
+      AZURE_CORE_ONLY_SHOW_ERRORS: 'true'
+      AZURE_CORE_OUTPUT: none
+      TF_IN_AUTOMATION: 'true'
+      TF_BACKEND_RESOURCE_GROUP: ${{ secrets.TF_BACKEND_RESOURCE_GROUP }}
+      TF_BACKEND_STORAGE_ACCOUNT: ${{ secrets.TF_BACKEND_STORAGE_ACCOUNT }}
+      TF_BACKEND_CONTAINER: ${{ secrets.TF_BACKEND_CONTAINER }}
+      TF_BACKEND_KEY: ${{ secrets.TF_BACKEND_KEY }}
+      TF_PLAN_CONTAINER: ${{ secrets.TF_PLAN_CONTAINER }}
+      PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+      PLAN_ATTEMPT: ${{ inputs.plan_attempt }}
+      PLAN_SHA256: ${{ inputs.plan_sha256 }}
+      CONFIRM_APPLY: ${{ inputs.confirm_apply }}
+      ALLOW_DESTROY: ${{ inputs.allow_destroy }}
+    steps:
+      - name: Check explicit approval inputs and configuration
+        shell: bash
+        run: |
+          if [[ "$CONFIRM_APPLY" != 'APPLY' || ! "$PLAN_RUN_ID" =~ ^[0-9]+$ || ! "$PLAN_ATTEMPT" =~ ^[0-9]+$ || ! "$PLAN_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo '::error::Apply requires APPLY confirmation, numeric plan run and attempt, and a SHA-256 digest.'
+            exit 1
+          fi
+          for name in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID TF_BACKEND_RESOURCE_GROUP TF_BACKEND_STORAGE_ACCOUNT TF_BACKEND_CONTAINER TF_BACKEND_KEY TF_PLAN_CONTAINER; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing environment secret: ${name}"
+              exit 1
+            fi
+          done
+
+      - name: Check out current main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify successful plan run and commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export EXPECTED_WORKFLOW_ID
+          EXPECTED_WORKFLOW_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/terraform-deploy.yaml" --jq .id)
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PLAN_RUN_ID}" \
+            | python3 .github/scripts/verify_plan_run.py
+          plan_jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PLAN_RUN_ID}/attempts/${PLAN_ATTEMPT}/jobs" \
+            --jq '[.jobs[] | select(.name == "plan" and .conclusion == "success")] | length')
+          if [[ "$plan_jobs" != '1' ]]; then
+            echo '::error::The referenced run did not complete a plan job successfully.'
+            exit 1
+          fi
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@7ddb5af1ef8758cf1353cf3b42f940aee27ba21c # v3.0.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Download and verify private plan
+        shell: bash
+        run: |
+          blob_name="lab/${PLAN_RUN_ID}/${PLAN_ATTEMPT}/plan.tfplan"
+          if ! az storage blob download \
+            --account-name "$TF_BACKEND_STORAGE_ACCOUNT" \
+            --container-name "$TF_PLAN_CONTAINER" \
+            --name "$blob_name" \
+            --file "${RUNNER_TEMP}/plan.tfplan" \
+            --auth-mode login --output none --only-show-errors \
+            > "${RUNNER_TEMP}/blob-download.log" 2>&1; then
+            echo '::error::Private plan download failed. Detailed output was not published.'
+            exit 1
+          fi
+          actual_hash=$(sha256sum "${RUNNER_TEMP}/plan.tfplan" | cut -d ' ' -f 1)
+          if [[ "$actual_hash" != "$PLAN_SHA256" ]]; then
+            echo '::error::The private plan digest does not match the reviewed plan.'
+            exit 1
+          fi
+
+      - name: Initialize Terraform backend
+        working-directory: infra
+        shell: bash
+        run: |
+          if ! terraform init -input=false -lockfile=readonly \
+            -backend-config="resource_group_name=${TF_BACKEND_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${TF_BACKEND_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${TF_BACKEND_CONTAINER}" \
+            -backend-config="key=${TF_BACKEND_KEY}" \
+            > "${RUNNER_TEMP}/terraform-init.log" 2>&1; then
+            echo '::error::Terraform initialization failed. Detailed output was not published.'
+            exit 1
+          fi
+
+      - name: Check reviewed plan for destructive actions
+        working-directory: infra
+        shell: bash
+        run: |
+          summary_args=()
+          if [[ "$ALLOW_DESTROY" != 'true' ]]; then
+            summary_args+=(--reject-destroy)
+          fi
+          terraform show -json "${RUNNER_TEMP}/plan.tfplan" \
+            2> "${RUNNER_TEMP}/terraform-show.log" \
+            | python3 "${GITHUB_WORKSPACE}/.github/scripts/plan_summary.py" "${summary_args[@]}"
+
+      - name: Apply the exact reviewed plan
+        working-directory: infra
+        shell: bash
+        run: |
+          if ! terraform apply -input=false -no-color "${RUNNER_TEMP}/plan.tfplan" \
+            > "${RUNNER_TEMP}/terraform-apply.log" 2>&1; then
+            echo '::error::Terraform apply failed. Detailed output was not published.'
+            exit 1
+          fi
+          printf 'Applied reviewed plan from run `%s`, attempt `%s`, commit `%s`.\n' \
+            "$PLAN_RUN_ID" "$PLAN_ATTEMPT" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove runner-local plan and logs
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/plan.tfplan" "${RUNNER_TEMP}"/terraform-*.log "${RUNNER_TEMP}"/blob-download.log

@@ -29,4 +29,4 @@ Sign in interactively with `az login --use-device-code`, select the intended sub
 
 Follow [the backend setup guide](../infra/bootstrap/README.md) before any remote-backend initialization. Real Azure operations, including remote-state access, plans against the live environment, applies, and destroys, require separate authorization under `AGENTS.md`.
 
-The GitHub Actions workflow files in this repository are currently empty placeholders; this dev container does not add or run a deployment workflow.
+The [GitHub Actions deployment guide](../docs/architecture/github-actions-deployment.md) describes the separate, manually authorized plan and apply workflow. Opening a Codespace does not run it.

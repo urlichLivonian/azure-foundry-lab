@@ -228,6 +228,8 @@ Privileged deployment workflows use Microsoft Entra Workload Identity Federation
 - Apply the exact reviewed Terraform Plan.
 - Require explicit authorization for infrastructure destruction.
 
+See the [GitHub Actions CI/CD setup and review procedure](docs/architecture/github-actions-deployment.md) before using the deployment workflow. The required Entra identities, Azure RBAC, private plan container, and protected GitHub Environments are external prerequisites.
+
 GitHub Actions artifacts must not be used to transfer unencrypted Terraform Plans containing real environment information.
 
 ## Terraform Backend
